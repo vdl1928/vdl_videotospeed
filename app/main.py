@@ -36,7 +36,7 @@ app = FastAPI(title='VDL - Video to vietnamese audio', dependencies=[Depends(aut
 @app.middleware("http")
 async def add_no_cache_for_api(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith('/api/'):
+    if request.url.path.startswith('/api/') or request.url.path.startswith('/static/') or request.url.path == '/':
         if 'cache-control' not in response.headers:
             response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
             response.headers['Pragma'] = 'no-cache'
