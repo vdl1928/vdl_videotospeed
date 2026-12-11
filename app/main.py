@@ -10,38 +10,150 @@ import urllib.parse
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.core import DATA, ROOT, db, duration, folder, init_db, parse_srt, read_json, run, subtitles, tts_key, update, wav_duration, write_json
+from app.core import (
+    DATA, ROOT, db, duration, folder, get_pipeline_apis, init_db, parse_srt,
+    read_json, run, save_pipeline_apis, subtitles, tts_key, update, wav_duration, write_json,
+)
 from app.versions import get_project_versions, archive_and_create_new_version, restore_version
 
 init_db()
 
-security = HTTPBasic()
+security = HTTPBasic(auto_error=False)
+SESSION_COOKIE = 'vdl_session'
 
 
-def auth(credentials: HTTPBasicCredentials = Depends(security)):
+def _session_token(password: str) -> str:
+    return hmac.new(password.encode('utf-8'), b'vdl-admin-session-v1', hashlib.sha256).hexdigest()
+
+
+def _is_authenticated(request: Request, credentials: HTTPBasicCredentials | None = None) -> bool:
     password = os.getenv('APP_PASSWORD', '')
-    if not password or not (hmac.compare_digest(credentials.username.encode(), b'admin') and
-                            hmac.compare_digest(credentials.password.encode(), password.encode())):
-        raise HTTPException(401, 'Authentication required', headers={'WWW-Authenticate': 'Basic'})
+    if not password:
+        return False
+    cookie_val = request.cookies.get(SESSION_COOKIE, '')
+    if cookie_val and hmac.compare_digest(cookie_val, _session_token(password)):
+        return True
+    if credentials is not None:
+        if (hmac.compare_digest(credentials.username.encode(), b'admin') and
+                hmac.compare_digest(credentials.password.encode(), password.encode())):
+            return True
+    return False
 
 
-app = FastAPI(title='VDL - Video to vietnamese audio', dependencies=[Depends(auth)])
+def auth(request: Request, credentials: HTTPBasicCredentials | None = Depends(security)):
+    if not _is_authenticated(request, credentials):
+        raise HTTPException(401, 'Authentication required')
+
+
+app = FastAPI(title='VDL - Video to vietnamese audio')
 
 
 @app.middleware("http")
-async def add_no_cache_for_api(request: Request, call_next):
+async def enforce_api_auth(request: Request, call_next):
+    path = request.url.path
+    if path.startswith('/api/') and path not in ('/api/auth/login', '/api/auth/logout', '/api/auth/me'):
+        creds = None
+        auth_header = request.headers.get('authorization', '')
+        if auth_header.lower().startswith('basic '):
+            import base64
+            try:
+                decoded = base64.b64decode(auth_header.split(' ', 1)[1].strip()).decode('utf-8')
+                if ':' in decoded:
+                    u, p = decoded.split(':', 1)
+                    creds = HTTPBasicCredentials(username=u, password=p)
+            except Exception:
+                pass
+        if not _is_authenticated(request, creds):
+            return JSONResponse({'detail': 'Authentication required'}, status_code=401)
     response = await call_next(request)
-    if request.url.path.startswith('/api/') or request.url.path.startswith('/static/') or request.url.path == '/':
+    if path.startswith('/api/') or path.startswith('/static/') or path == '/':
         if 'cache-control' not in response.headers:
             response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
             response.headers['Pragma'] = 'no-cache'
             response.headers['Expires'] = '0'
     return response
+
+
+class LoginBody(BaseModel):
+    username: str
+    password: str
+
+
+@app.get('/api/auth/me')
+def auth_me(request: Request, credentials: HTTPBasicCredentials | None = Depends(security)):
+    if _is_authenticated(request, credentials):
+        return {'authenticated': True, 'username': 'admin'}
+    return {'authenticated': False, 'username': None}
+
+
+@app.post('/api/auth/login')
+def auth_login(body: LoginBody, response: Response):
+    password = os.getenv('APP_PASSWORD', '')
+    if not password or not (hmac.compare_digest(body.username.strip().encode(), b'admin') and
+                            hmac.compare_digest(body.password.encode(), password.encode())):
+        raise HTTPException(401, 'Sai tên đăng nhập hoặc mật khẩu')
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=_session_token(password),
+        httponly=True,
+        samesite='lax',
+        max_age=60 * 60 * 24 * 30,
+    )
+    return {'ok': True, 'username': 'admin'}
+
+
+@app.post('/api/auth/logout')
+def auth_logout(response: Response):
+    response.delete_cookie(key=SESSION_COOKIE)
+    return {'ok': True}
+
+
+class PipelineApiItem(BaseModel):
+    enabled: bool = False
+    base_url: str = ''
+    api_key: str | None = None
+    keep_api_key: bool = False
+    model: str = ''
+    fallback_local: bool = True
+
+
+class PipelineApisBody(BaseModel):
+    stt: PipelineApiItem | None = None
+    translate: PipelineApiItem | None = None
+
+
+@app.get('/api/settings/pipeline-apis')
+def get_pipeline_api_settings():
+    data = get_pipeline_apis()
+    out = {}
+    for stage, cfg in data.items():
+        key = cfg.get('api_key', '')
+        masked = (key[:4] + '••••' + key[-4:]) if len(key) > 8 else ('••••' if key else '')
+        out[stage] = {
+            'enabled': cfg['enabled'],
+            'base_url': cfg['base_url'],
+            'has_api_key': bool(key),
+            'api_key_masked': masked,
+            'model': cfg['model'],
+            'fallback_local': cfg['fallback_local'],
+        }
+    return out
+
+
+@app.put('/api/settings/pipeline-apis')
+def update_pipeline_api_settings(body: PipelineApisBody):
+    payload = {}
+    if body.stt is not None:
+        payload['stt'] = body.stt.model_dump()
+    if body.translate is not None:
+        payload['translate'] = body.translate.model_dump()
+    save_pipeline_apis(payload)
+    return get_pipeline_api_settings()
 
 
 def project(pid):

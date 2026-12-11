@@ -38,14 +38,23 @@ Mức tối thiểu **đề xuất để bắt đầu** với bộ model mặc �
 | Ổ đĩa | Khoảng 50 GB SSD trống cho cài đặt/model, **cộng dung lượng media** | 100 GB trở lên; tăng theo số video và phiên bản lưu |
 | Runtime | Python 3.12, NVIDIA driver tương thích CUDA 12.8 | Kiểm tra bằng `scripts/doctor.sh` |
 
-Script build GPU hiện cố định kiến trúc **Blackwell `sm_120`** cho RTX 5060. GPU khác cần điều chỉnh `CMAKE_CUDA_ARCHITECTURES` trong `scripts/build-llama.sh`; không phải mọi card 8 GB đều dùng nguyên script được. Bản cài mặc định yêu cầu GPU NVIDIA; chưa cung cấp bộ cài CPU-only.
+Script build GPU hiện cố định kiến trúc **Blackwell `sm_120`** cho RTX 5060. GPU khác cần điều chỉnh `CMAKE_CUDA_ARCHITECTURES` trong `scripts/build-llama.sh`; không phải mọi card 8 GB đều dùng nguyên script được. Hệ thống cũng hỗ trợ cài đặt **CPU-only trên Ubuntu không có GPU** (tự động nhận diện khi không có `nvidia-smi` hoặc dùng cờ `--cpu`, chạy Whisper `int8`, `llama.cpp` CPU và VieNeu-TTS v3 ONNX).
 
-Mỗi thời điểm chỉ một model dùng GPU. Video dài được xử lý theo đoạn; thời gian chạy và dung lượng thực tế phụ thuộc nội dung, cấu hình và số phiên bản lưu.
+Mỗi thời điểm chỉ một model chạy suy luận. Video dài được xử lý theo đoạn; thời gian chạy và dung lượng thực tế phụ thuộc nội dung, cấu hình và số phiên bản lưu.
 
 ## Cài đặt
 
-Cài NVIDIA driver trước và kiểm tra `nvidia-smi`. Chạy bằng tài khoản thường có quyền sudo, tại đường dẫn không có khoảng trắng hoặc ký tự `%`:
+Chạy bằng tài khoản thường có quyền sudo, tại đường dẫn không có khoảng trắng hoặc ký tự `%`:
 
+- **Ubuntu không có GPU (CPU-only, dùng VieNeu-TTS v3 ONNX):**
+```bash
+git clone https://github.com/voduyluc/vdl_videotospeed.git
+cd vdl_videotospeed
+bash scripts/install.sh --cpu
+```
+*(Nếu máy không có `nvidia-smi`, chạy `bash scripts/install.sh` cũng sẽ tự động chuyển sang chế độ CPU-only. Có thể đổi `TTS_MODE=v3nano` trong `.env` nếu CPU yếu.)*
+
+- **Ubuntu có GPU NVIDIA:** Cài NVIDIA driver trước và kiểm tra `nvidia-smi`:
 ```bash
 git clone https://github.com/voduyluc/vdl_videotospeed.git
 cd vdl_videotospeed

@@ -3352,15 +3352,176 @@ function initLanguageSwitch(){
   setUiLanguage(currentLang);
 }
 
+let isAuthenticated = false;
+
+function showLoginOverlay(msg = '') {
+  isAuthenticated = false;
+  const overlay = $('#loginOverlay');
+  if (!overlay) return;
+  overlay.hidden = false;
+  const errEl = $('#loginError');
+  if (errEl) {
+    errEl.textContent = msg;
+    errEl.hidden = !msg;
+  }
+  const pw = $('#loginPassword');
+  if (pw) setTimeout(() => pw.focus(), 50);
+}
+
+function hideLoginOverlay() {
+  isAuthenticated = true;
+  const overlay = $('#loginOverlay');
+  if (overlay) overlay.hidden = true;
+}
+
+async function checkAuthAndBoot() {
+  try {
+    const r = await fetch('/api/auth/me', { credentials: 'same-origin' });
+    const data = await r.json();
+    if (data && data.authenticated) {
+      hideLoginOverlay();
+      refresh(true);
+    } else {
+      showLoginOverlay();
+    }
+  } catch (e) {
+    showLoginOverlay();
+  }
+}
+
+function initAuthUI() {
+  const form = $('#loginForm');
+  if (form) {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const username = ($('#loginUsername')?.value || 'admin').trim();
+      const password = $('#loginPassword')?.value || '';
+      const btn = $('#loginSubmitBtn');
+      const errEl = $('#loginError');
+      if (btn) btn.disabled = true;
+      if (errEl) errEl.hidden = true;
+      try {
+        const r = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ username, password }),
+        });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          throw new Error(err.detail || 'Sai tên đăng nhập hoặc mật khẩu');
+        }
+        if ($('#loginPassword')) $('#loginPassword').value = '';
+        hideLoginOverlay();
+        toast('Đăng nhập thành công');
+        refresh(true);
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message;
+          errEl.hidden = false;
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+  }
+
+  const logoutBtn = $('#logoutBtn');
+  if (logoutBtn) {
+    logoutBtn.onclick = async () => {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+      showLoginOverlay('Đã đăng xuất.');
+    };
+  }
+}
+
+function initPipelineApiModal() {
+  const modal = $('#pipelineApiModal');
+  const openBtn = $('#pipelineApiBtn');
+  const closeBtn = $('#pipelineApiCloseBtn');
+  const cancelBtn = $('#pipelineApiCancelBtn');
+  const saveBtn = $('#pipelineApiSaveBtn');
+  if (!modal || !openBtn) return;
+
+  const closeModal = () => { modal.hidden = true; };
+  if (closeBtn) closeBtn.onclick = closeModal;
+  if (cancelBtn) cancelBtn.onclick = closeModal;
+
+  openBtn.onclick = async () => {
+    modal.hidden = false;
+    try {
+      const cfg = await api('/settings/pipeline-apis');
+      if (cfg.stt) {
+        $('#apiSttEnabled').checked = !!cfg.stt.enabled;
+        $('#apiSttBaseUrl').value = cfg.stt.base_url || '';
+        $('#apiSttKey').value = '';
+        $('#apiSttKeyHint').textContent = cfg.stt.has_api_key ? `(Đã lưu: ${cfg.stt.api_key_masked})` : '(Chưa có key)';
+        $('#apiSttModel').value = cfg.stt.model || 'whisper-1';
+        $('#apiSttFallback').checked = cfg.stt.fallback_local !== false;
+      }
+      if (cfg.translate) {
+        $('#apiTranslateEnabled').checked = !!cfg.translate.enabled;
+        $('#apiTranslateBaseUrl').value = cfg.translate.base_url || '';
+        $('#apiTranslateKey').value = '';
+        $('#apiTranslateKeyHint').textContent = cfg.translate.has_api_key ? `(Đã lưu: ${cfg.translate.api_key_masked})` : '(Chưa có key)';
+        $('#apiTranslateModel').value = cfg.translate.model || 'gpt-4o-mini';
+        $('#apiTranslateFallback').checked = cfg.translate.fallback_local !== false;
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      saveBtn.disabled = true;
+      try {
+        const sttKey = $('#apiSttKey').value.trim();
+        const trKey = $('#apiTranslateKey').value.trim();
+        await api('/settings/pipeline-apis', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            stt: {
+              enabled: $('#apiSttEnabled').checked,
+              base_url: $('#apiSttBaseUrl').value.trim(),
+              api_key: sttKey,
+              keep_api_key: sttKey === '',
+              model: $('#apiSttModel').value.trim() || 'whisper-1',
+              fallback_local: $('#apiSttFallback').checked,
+            },
+            translate: {
+              enabled: $('#apiTranslateEnabled').checked,
+              base_url: $('#apiTranslateBaseUrl').value.trim(),
+              api_key: trKey,
+              keep_api_key: trKey === '',
+              model: $('#apiTranslateModel').value.trim() || 'gpt-4o-mini',
+              fallback_local: $('#apiTranslateFallback').checked,
+            },
+          }),
+        });
+        toast('Đã lưu cấu hình API cho STT & Dịch');
+        closeModal();
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        saveBtn.disabled = false;
+      }
+    };
+  }
+}
+
+initAuthUI();
 initLanguageSwitch();
 initProjectModal();
 initUsageModal();
 initVoiceModal();
+initPipelineApiModal();
 syncAllActionMenus();
-refresh();
-setInterval(() => refresh(), 3000);
+checkAuthAndBoot();
+setInterval(() => { if (isAuthenticated) refresh(); }, 3000);
 setInterval(updateLiveTiming, 1000);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) refresh(true);
+  if (!document.hidden && isAuthenticated) refresh(true);
 });
-window.addEventListener('focus', () => refresh(true));
+window.addEventListener('focus', () => { if (isAuthenticated) refresh(true); });

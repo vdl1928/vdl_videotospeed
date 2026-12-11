@@ -3,17 +3,22 @@ import sys
 import traceback
 from contextlib import nullcontext
 
-from app.core import db, update
+from app.core import db, get_pipeline_api, update
 
 
 def main(step, ids):
     if step == 'translate':
         from app.translate import engine, translate
-        context = engine()
+        api_cfg = get_pipeline_api('translate')
+        context = nullcontext(None) if (api_cfg.get('enabled') and api_cfg.get('base_url')) else engine()
         handler = translate
     else:
         from app.model_worker import load_stt, load_tts, transcribe, synthesize
-        context = nullcontext(load_stt() if step == 'stt' else load_tts())
+        if step == 'stt':
+            api_cfg = get_pipeline_api('stt')
+            context = nullcontext(None) if (api_cfg.get('enabled') and api_cfg.get('base_url')) else nullcontext(load_stt())
+        else:
+            context = nullcontext(load_tts())
         handler = transcribe if step == 'stt' else synthesize
     with context as model:
         for pid in ids:

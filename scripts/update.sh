@@ -15,9 +15,18 @@ recover() {
 }
 trap recover ERR
 git pull --ff-only
+ensure_app_password
 bash scripts/dependencies.sh
 bash scripts/build-llama.sh
 .venv/bin/python -m unittest discover -s tests -v
 if [[ "$was_worker" == active || "$was_web" == active ]]; then bash scripts/start.sh; fi
 trap - ERR
 echo 'Source updated; existing data, models and .env retained.'
+if [[ -n "$GENERATED_APP_PASSWORD" ]]; then
+  echo '============================================================'
+  echo '  APP_PASSWORD was missing/default and has been generated:'
+  echo "  Login Username : admin"
+  echo "  Login Password : $GENERATED_APP_PASSWORD"
+  echo "  (Saved in .env as APP_PASSWORD)"
+  echo '============================================================'
+fi

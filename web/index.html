@@ -18,8 +18,10 @@
     <div class="action-menu">
       <button type="button" class="action-menu-toggle" aria-haspopup="true" aria-expanded="false" data-i18n-title="moreActionsTitle"><span class="action-menu-dots">⋯</span><span class="action-menu-toggle-label" data-i18n="moreActionsBtn">Tuỳ chọn</span></button>
       <div class="action-menu-panel" role="menu">
+        <button id="pipelineApiBtn" class="usage-btn" title="Cấu hình OpenAI-format API cho STT và Dịch"><span>🔌 Cấu hình API (STT / Dịch)</span></button>
         <button id="voiceLibBtn" class="usage-btn" data-i18n-title="voiceLibTitle"><span data-i18n="voiceLibBtn">🎙️ Giọng Clone</span></button>
         <button id="usageBtn" class="usage-btn" data-i18n-title="usageBtnTitle"><span data-i18n="usageBtn">📊 Tài nguyên / Usage</span></button>
+        <button id="logoutBtn" class="usage-btn" title="Đăng xuất tài khoản admin"><span>🚪 Đăng xuất</span></button>
       </div>
     </div>
   </div>
@@ -277,7 +279,103 @@
     </div>
   </div>
 </div>
+<div id="pipelineApiModal" class="modal-backdrop" hidden>
+  <div class="modal-dialog">
+    <div class="modal-header">
+      <h3>🔌 Cấu hình OpenAI-Format API (STT & Dịch)</h3>
+      <div class="modal-header-actions">
+        <button id="pipelineApiCloseBtn" class="btn-icon" title="Đóng">✕</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <p class="hint-text" style="margin-top:0;margin-bottom:14px;">
+        Cấu hình API tương thích chuẩn OpenAI riêng cho từng bước ngoài TTS (<b>STT</b> và <b>Dịch</b>).
+        TTS vẫn chạy local bằng VieNeu-TTS v3. Bật <b>Fallback local</b> để tự động chuyển về model local nếu API lỗi.
+      </p>
+
+      <div class="modal-section-card" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h4 style="margin:0;">🎧 Pipeline STT (Audio Transcriptions API)</h4>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+            <input type="checkbox" id="apiSttEnabled"> <span>Bật dùng API</span>
+          </label>
+        </div>
+        <div class="field-block">
+          <label for="apiSttBaseUrl">Base URL (ví dụ: https://api.openai.com/v1 hoặc https://api.groq.com/openai/v1)</label>
+          <input type="text" id="apiSttBaseUrl" placeholder="https://api.openai.com/v1">
+        </div>
+        <div class="field-block">
+          <label for="apiSttKey">API Key <small id="apiSttKeyHint" class="hint-text"></small></label>
+          <input type="password" id="apiSttKey" placeholder="sk-... (để trống nếu giữ key cũ)">
+        </div>
+        <div class="field-block">
+          <label for="apiSttModel">Model</label>
+          <input type="text" id="apiSttModel" placeholder="whisper-1">
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin-top:6px;">
+          <input type="checkbox" id="apiSttFallback" checked>
+          <span>Tự động fallback sang model STT local nếu API lỗi</span>
+        </label>
+      </div>
+
+      <div class="modal-section-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h4 style="margin:0;">🌐 Pipeline Dịch (Chat Completions API)</h4>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+            <input type="checkbox" id="apiTranslateEnabled"> <span>Bật dùng API</span>
+          </label>
+        </div>
+        <div class="field-block">
+          <label for="apiTranslateBaseUrl">Base URL (ví dụ: https://api.openai.com/v1, OpenRouter, vLLM, Ollama...)</label>
+          <input type="text" id="apiTranslateBaseUrl" placeholder="https://api.openai.com/v1">
+        </div>
+        <div class="field-block">
+          <label for="apiTranslateKey">API Key <small id="apiTranslateKeyHint" class="hint-text"></small></label>
+          <input type="password" id="apiTranslateKey" placeholder="sk-... (để trống nếu giữ key cũ)">
+        </div>
+        <div class="field-block">
+          <label for="apiTranslateModel">Model</label>
+          <input type="text" id="apiTranslateModel" placeholder="gpt-4o-mini">
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin-top:6px;">
+          <input type="checkbox" id="apiTranslateFallback" checked>
+          <span>Tự động fallback sang model Dịch local (llama.cpp) nếu API lỗi</span>
+        </label>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button id="pipelineApiCancelBtn" class="secondary">Đóng</button>
+      <button id="pipelineApiSaveBtn">Lưu cấu hình API</button>
+    </div>
+  </div>
+</div>
+
+<div id="loginOverlay" class="modal-backdrop" style="z-index:9999;background:rgba(10,14,20,0.94);" hidden>
+  <div class="modal-dialog" style="max-width:400px;">
+    <div class="modal-header">
+      <h3>🔐 Đăng nhập hệ thống</h3>
+    </div>
+    <form id="loginForm" class="modal-body">
+      <p class="hint-text" style="margin-top:0;margin-bottom:14px;">
+        Đăng nhập bằng tài khoản <b>admin</b> và mật khẩu được tạo tự động trong <code>.env</code> khi cài đặt/cập nhật.
+      </p>
+      <div class="field-block">
+        <label for="loginUsername">Tên đăng nhập</label>
+        <input type="text" id="loginUsername" value="admin" autocomplete="username" required>
+      </div>
+      <div class="field-block">
+        <label for="loginPassword">Mật khẩu</label>
+        <input type="password" id="loginPassword" autocomplete="current-password" placeholder="Nhập APP_PASSWORD" required>
+      </div>
+      <div id="loginError" style="color:#ff6b6b;font-size:13px;margin-top:8px;" hidden></div>
+      <div style="margin-top:16px;display:flex;justify-content:flex-end;">
+        <button type="submit" id="loginSubmitBtn" style="width:100%;">Đăng nhập</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <div id="toast" role="status"></div>
-<script src="/static/app.js?v=2" defer></script>
+<script src="/static/app.js?v=3" defer></script>
 </body>
 </html>

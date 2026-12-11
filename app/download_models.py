@@ -9,8 +9,13 @@ if __name__ == '__main__':
     target.mkdir(exist_ok=True)
     model = hf_hub_download('Qwen/Qwen3-8B-GGUF', 'Qwen3-8B-Q4_K_M.gguf', local_dir=target)
     print(f'Translation model: {model}')
-    # ONNX CPU warm-up downloads default VieNeu assets without reserving GPU.
+    # ONNX CPU warm-up downloads default VieNeu-TTS v3 assets without reserving GPU.
     from vieneu import Vieneu
-    tts = Vieneu(mode='v3turbo', backend='onnx')
+    mode = os.getenv('TTS_MODE', 'v3turbo').strip() or 'v3turbo'
+    precision = os.getenv('TTS_PRECISION', '').strip()
+    tts_kwargs = {'mode': mode, 'backend': 'onnx'}
+    if precision:
+        tts_kwargs['precision'] = precision
+    tts = Vieneu(**tts_kwargs)
     tts.infer('Xin chào.', voice=os.getenv('TTS_VOICE', 'Hải Đăng'))
-    print('VieNeu CPU assets cached. GPU-specific assets and Whisper download on first use.')
+    print(f'VieNeu-TTS v3 ({mode}, onnx) CPU assets cached. Whisper downloads on first use.')

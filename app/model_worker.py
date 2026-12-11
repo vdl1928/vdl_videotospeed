@@ -1,9 +1,10 @@
-"""Short-lived GPU processes. Model imports never enter the web/API process."""
+"""Short-lived model worker processes (GPU or CPU). Model imports never enter the web/API process."""
 import math
 import os
+import shutil
 import sys
 
-from app.core import duration, folder, read_json, run, tts_key, update, wav_duration, write_json
+from app.core import duration, folder, get_pipeline_api, read_json, run, tts_key, update, wav_duration, write_json
 
 
 def _patch_av():
@@ -25,12 +26,36 @@ def _patch_av():
         pass
 
 
+def _stt_cuda_available():
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        return shutil.which('nvidia-smi') is not None
+
+
+def _tts_cuda_available():
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
 def load_stt():
     _patch_av()
     from faster_whisper import WhisperModel
+    device = os.getenv('WHISPER_DEVICE', 'auto').strip().lower()
+    if not device or device == 'auto':
+        device = 'cuda' if _stt_cuda_available() else 'cpu'
+    compute = os.getenv('WHISPER_COMPUTE', '').strip()
+    if not compute:
+        compute = 'int8_float16' if device == 'cuda' else 'int8'
+    elif device == 'cpu' and compute in ('int8_float16', 'float16'):
+        compute = 'int8'
     return WhisperModel(os.getenv('WHISPER_MODEL', 'large-v3'),
-                        device=os.getenv('WHISPER_DEVICE', 'cuda'),
-                        compute_type=os.getenv('WHISPER_COMPUTE', 'int8_float16'))
+                        device=device,
+                        compute_type=compute)
 
 
 def classify_audio_gender(samples, sr=16000):
@@ -123,6 +148,45 @@ def classify_audio_gender(samples, sr=16000):
     return gender, median_f0
 
 
+def transcribe_chunk_openai(chunk_path, lang, api_cfg, offset, total):
+    """Call an OpenAI-compatible /audio/transcriptions endpoint for one audio chunk."""
+    import httpx
+    base_url = api_cfg['base_url'].rstrip('/')
+    url = base_url if base_url.endswith('/audio/transcriptions') else f'{base_url}/audio/transcriptions'
+    headers = {}
+    if api_cfg.get('api_key'):
+        headers['Authorization'] = f"Bearer {api_cfg['api_key']}"
+    data = {
+        'model': api_cfg.get('model') or 'whisper-1',
+        'response_format': 'verbose_json',
+    }
+    if lang:
+        data['language'] = lang
+    with open(chunk_path, 'rb') as f:
+        resp = httpx.post(
+            url,
+            headers=headers,
+            data=data,
+            files={'file': (chunk_path.name, f, 'audio/wav')},
+            timeout=300,
+        )
+    resp.raise_for_status()
+    payload = resp.json()
+    rows = []
+    for seg in payload.get('segments') or []:
+        text = str(seg.get('text', '')).strip()
+        if not text:
+            continue
+        start = offset + float(seg.get('start', 0))
+        end = min(total, offset + float(seg.get('end', start + 0.5)))
+        if end > start:
+            rows.append({'start': start, 'end': end, 'source': text})
+    if not rows and str(payload.get('text', '')).strip():
+        chunk_dur = duration(chunk_path) or 1.0
+        rows.append({'start': offset, 'end': min(total, offset + chunk_dur), 'source': str(payload['text']).strip()})
+    return rows
+
+
 def transcribe(pid, model=None):
     from app.core import db
     p = folder(pid)
@@ -137,7 +201,10 @@ def transcribe(pid, model=None):
     voice_male = row['voice_male'] if row and 'voice_male' in row.keys() and row['voice_male'] else 'Hải Đăng'
     voice_female = row['voice_female'] if row and 'voice_female' in row.keys() and row['voice_female'] else 'Mai Anh'
     default_voice = row['voice'] if row and 'voice' in row.keys() and row['voice'] else voice_male
-    model = model or load_stt()
+    api_cfg = get_pipeline_api('stt')
+    use_api = bool(model is None and api_cfg.get('enabled') and api_cfg.get('base_url'))
+    if not use_api:
+        model = model or load_stt()
     result = []
     # Disjoint audio windows preserve a deterministic checkpoint boundary. A small
     # boundary sentence can require manual correction; do not silently duplicate it.
@@ -155,11 +222,21 @@ def transcribe(pid, model=None):
             chunk = p / 'chunk.wav'
             run(['ffmpeg', '-nostdin', '-y', '-v', 'error', '-ss', offset,
                  '-i', p / 'stt.wav', '-t', chunk_seconds, chunk])
-            segments, _ = model.transcribe(str(chunk), language=lang, task='transcribe',
-                                            vad_filter=True, beam_size=5,
-                                            condition_on_previous_text=False)
-            rows = [{'start': offset + s.start, 'end': min(total, offset + s.end),
-                     'source': s.text.strip()} for s in segments if s.text.strip()]
+            if use_api:
+                try:
+                    rows = transcribe_chunk_openai(chunk, lang, api_cfg, offset, total)
+                except Exception as exc:
+                    if not api_cfg.get('fallback_local', True):
+                        raise RuntimeError(f'STT API lỗi (fallback local đang tắt): {exc}') from exc
+                    update(pid, progress='STT API lỗi, chuyển sang model local...')
+                    use_api = False
+                    model = model or load_stt()
+            if not use_api:
+                segments, _ = model.transcribe(str(chunk), language=lang, task='transcribe',
+                                                vad_filter=True, beam_size=5,
+                                                condition_on_previous_text=False)
+                rows = [{'start': offset + s.start, 'end': min(total, offset + s.end),
+                         'source': s.text.strip()} for s in segments if s.text.strip()]
             write_json(checkpoint, {'language': lang, 'rows': rows})
         result.extend(rows)
         update(pid, progress=f'STT {i+1}/{math.ceil(total/chunk_seconds)}')
@@ -247,7 +324,19 @@ def transcribe(pid, model=None):
 
 def load_tts():
     from vieneu import Vieneu
-    return Vieneu(mode='v3turbo', max_batch_size=1)
+    mode = os.getenv('TTS_MODE', 'v3turbo').strip() or 'v3turbo'
+    backend = os.getenv('TTS_BACKEND', 'auto').strip().lower()
+    precision = os.getenv('TTS_PRECISION', '').strip()
+    if not backend or backend == 'auto':
+        backend = '' if _tts_cuda_available() else 'onnx'
+    kwargs = {'mode': mode}
+    if backend:
+        kwargs['backend'] = backend
+    if precision:
+        kwargs['precision'] = precision
+    if backend != 'onnx':
+        kwargs['max_batch_size'] = 1
+    return Vieneu(**kwargs)
 
 
 def synthesize(pid, model=None):

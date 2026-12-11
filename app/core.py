@@ -369,3 +369,70 @@ def create_silent_wav(path, duration_sec, channels=1, sample_rate=16000):
             to_write = min(remaining, chunk_frames)
             out.writeframes(chunk_bytes[:to_write * channels * 2])
             remaining -= to_write
+
+
+PIPELINE_API_DEFAULTS = {
+    'stt': {
+        'enabled': False,
+        'base_url': '',
+        'api_key': '',
+        'model': 'whisper-1',
+        'fallback_local': True,
+    },
+    'translate': {
+        'enabled': False,
+        'base_url': '',
+        'api_key': '',
+        'model': 'gpt-4o-mini',
+        'fallback_local': True,
+    },
+}
+
+
+def get_pipeline_apis() -> dict:
+    """Return OpenAI-format API settings for non-TTS pipelines (stt, translate)."""
+    path = DATA / 'pipeline_api.json'
+    saved = read_json(path, {}) if path.exists() else {}
+    result = {}
+    for stage, defaults in PIPELINE_API_DEFAULTS.items():
+        prefix = stage.upper()
+        env_base = os.getenv(f'{prefix}_API_BASE_URL', '').strip()
+        env_key = os.getenv(f'{prefix}_API_KEY', '').strip()
+        env_model = os.getenv(f'{prefix}_API_MODEL', '').strip()
+        env_enabled = os.getenv(f'{prefix}_API_ENABLED', '').strip().lower() in ('1', 'true', 'yes', 'on')
+        env_fallback = os.getenv(f'{prefix}_API_FALLBACK_LOCAL', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
+        raw = saved.get(stage) if isinstance(saved, dict) and isinstance(saved.get(stage), dict) else {}
+        result[stage] = {
+            'enabled': bool(raw.get('enabled', env_enabled)),
+            'base_url': str(raw.get('base_url', env_base) or '').strip(),
+            'api_key': str(raw.get('api_key', env_key) or '').strip(),
+            'model': str(raw.get('model', env_model or defaults['model']) or defaults['model']).strip(),
+            'fallback_local': bool(raw.get('fallback_local', env_fallback)),
+        }
+    return result
+
+
+def get_pipeline_api(stage: str) -> dict:
+    return get_pipeline_apis().get(stage, dict(PIPELINE_API_DEFAULTS.get(stage, {})))
+
+
+def save_pipeline_apis(payload: dict) -> dict:
+    current = get_pipeline_apis()
+    updated = {}
+    for stage, defaults in PIPELINE_API_DEFAULTS.items():
+        incoming = payload.get(stage) if isinstance(payload.get(stage), dict) else {}
+        cur = current[stage]
+        api_key = incoming.get('api_key')
+        if api_key is None or (isinstance(api_key, str) and api_key == '' and incoming.get('keep_api_key')):
+            final_key = cur['api_key']
+        else:
+            final_key = str(api_key).strip()
+        updated[stage] = {
+            'enabled': bool(incoming.get('enabled', cur['enabled'])),
+            'base_url': str(incoming.get('base_url', cur['base_url']) or '').strip(),
+            'api_key': final_key,
+            'model': str(incoming.get('model', cur['model']) or defaults['model']).strip(),
+            'fallback_local': bool(incoming.get('fallback_local', cur['fallback_local'])),
+        }
+    write_json(DATA / 'pipeline_api.json', updated)
+    return updated
