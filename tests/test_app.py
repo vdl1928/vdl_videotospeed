@@ -898,7 +898,10 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(rows[1]['id'], 'seg_00002')
 
     def test_stt_multi_speaker_adaptive_clustering(self):
-        import numpy as np
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest('numpy not installed in base venv')
         from app.model_worker import transcribe
         pid = '1' * 32
         with core.db() as c:
@@ -1085,7 +1088,10 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(res, {'seg_00792': 'A', 'seg_00793': 'B'})
 
     def test_classify_audio_gender_pitch(self):
-        import numpy as np
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest('numpy not installed in base venv')
         from app.model_worker import classify_audio_gender
 
         sr = 16000
