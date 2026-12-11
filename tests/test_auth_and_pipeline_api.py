@@ -176,6 +176,42 @@ class AuthAndPipelineApiTests(unittest.TestCase):
         segs = core.read_json(p / 'segments.json')
         self.assertEqual(segs[0]['translation'], 'Xin chào local')
 
+    def test_detect_openai_context_length_and_default_256k(self):
+        from app.translate import detect_openai_context_length, OpenAIChatAdapter
+
+        # 1. Provider exposes context_length (e.g. OpenRouter / LM Studio)
+        resp_ctx = MagicMock()
+        resp_ctx.raise_for_status.return_value = None
+        resp_ctx.json.return_value = {'data': [{'id': 'gemini-2.5-flash', 'context_length': 1048576}]}
+        with patch('app.translate.httpx.get', return_value=resp_ctx):
+            ctx, detected = detect_openai_context_length('https://openrouter.ai/api/v1', 'sk-x', 'gemini-2.5-flash')
+        self.assertTrue(detected)
+        self.assertEqual(ctx, 1048576)
+
+        # 2. Provider exposes max_model_len (vLLM)
+        resp_vllm = MagicMock()
+        resp_vllm.raise_for_status.return_value = None
+        resp_vllm.json.return_value = {'data': [{'id': 'qwen3-8b', 'max_model_len': 65536}]}
+        with patch('app.translate.httpx.get', return_value=resp_vllm):
+            ctx, detected = detect_openai_context_length('http://localhost:8000/v1', '', 'qwen3-8b')
+        self.assertTrue(detected)
+        self.assertEqual(ctx, 65536)
+
+        # 3. Standard OpenAI /models without context_length -> defaults to 262144 (256k)
+        resp_openai = MagicMock()
+        resp_openai.raise_for_status.return_value = None
+        resp_openai.json.return_value = {'data': [{'id': 'gpt-4o-mini', 'object': 'model'}]}
+        with patch('app.translate.httpx.get', return_value=resp_openai):
+            ctx, detected = detect_openai_context_length('https://api.openai.com/v1', 'sk-x', 'gpt-4o-mini')
+        self.assertFalse(detected)
+        self.assertEqual(ctx, 262144)
+
+        # 4. Adapter scales batch_size and max_tokens from 256k context
+        adapter = OpenAIChatAdapter('https://api.openai.com/v1', 'sk-x', 'gpt-4o-mini', context_length=262144, batch_size=0)
+        self.assertEqual(adapter.batch_size, 80)
+        self.assertGreaterEqual(adapter.max_tokens, 9600)
+        adapter.close()
+
 
 if __name__ == '__main__':
     unittest.main()

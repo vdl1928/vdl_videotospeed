@@ -337,6 +337,19 @@
           <label for="apiTranslateModel">Model</label>
           <input type="text" id="apiTranslateModel" placeholder="gpt-4o-mini">
         </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px;">
+          <div class="field-block" style="margin:0;">
+            <label for="apiTranslateContext">Context length (mặc định 256k)</label>
+            <div style="display:flex;gap:6px;">
+              <input type="number" id="apiTranslateContext" min="4096" step="1024" value="262144" style="flex:1;">
+              <button type="button" id="apiTranslateDetectCtxBtn" class="secondary" title="Kiểm tra context length từ GET /models">🔍</button>
+            </div>
+          </div>
+          <div class="field-block" style="margin:0;">
+            <label for="apiTranslateBatchSize">Số câu / batch (0 = tự động theo context)</label>
+            <input type="number" id="apiTranslateBatchSize" min="0" max="300" value="0">
+          </div>
+        </div>
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin-top:6px;">
           <input type="checkbox" id="apiTranslateFallback" checked>
           <span>Tự động fallback sang model Dịch local (llama.cpp) nếu API lỗi</span>

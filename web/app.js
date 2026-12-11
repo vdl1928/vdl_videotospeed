@@ -3465,12 +3465,48 @@ function initPipelineApiModal() {
         $('#apiTranslateKey').value = '';
         $('#apiTranslateKeyHint').textContent = cfg.translate.has_api_key ? `(Đã lưu: ${cfg.translate.api_key_masked})` : '(Chưa có key)';
         $('#apiTranslateModel').value = cfg.translate.model || 'gpt-4o-mini';
+        $('#apiTranslateContext').value = cfg.translate.context_length || 262144;
+        $('#apiTranslateBatchSize').value = cfg.translate.batch_size ?? 0;
         $('#apiTranslateFallback').checked = cfg.translate.fallback_local !== false;
       }
     } catch (err) {
       toast(err.message);
     }
   };
+
+  const detectCtxBtn = $('#apiTranslateDetectCtxBtn');
+  if (detectCtxBtn) {
+    detectCtxBtn.onclick = async () => {
+      const baseUrl = $('#apiTranslateBaseUrl').value.trim();
+      const model = $('#apiTranslateModel').value.trim();
+      if (!baseUrl) {
+        toast('Vui lòng nhập Base URL trước khi kiểm tra context');
+        return;
+      }
+      detectCtxBtn.disabled = true;
+      try {
+        const res = await api('/settings/pipeline-apis/detect-context', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            base_url: baseUrl,
+            api_key: $('#apiTranslateKey').value.trim(),
+            model,
+          }),
+        });
+        $('#apiTranslateContext').value = res.context_length || 262144;
+        if (res.detected) {
+          toast(`Phát hiện context: ${res.context_length.toLocaleString()} tokens (gợi ý ${res.recommended_batch_size} câu/batch)`);
+        } else {
+          toast(`API không trả về context_length → dùng mặc định ${res.context_length.toLocaleString()} tokens (256k, gợi ý ${res.recommended_batch_size} câu/batch)`);
+        }
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        detectCtxBtn.disabled = false;
+      }
+    };
+  }
 
   if (saveBtn) {
     saveBtn.onclick = async () => {
@@ -3496,6 +3532,8 @@ function initPipelineApiModal() {
               api_key: trKey,
               keep_api_key: trKey === '',
               model: $('#apiTranslateModel').value.trim() || 'gpt-4o-mini',
+              context_length: parseInt($('#apiTranslateContext').value, 10) || 262144,
+              batch_size: parseInt($('#apiTranslateBatchSize').value, 10) || 0,
               fallback_local: $('#apiTranslateFallback').checked,
             },
           }),

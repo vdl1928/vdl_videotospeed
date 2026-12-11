@@ -120,11 +120,19 @@ class PipelineApiItem(BaseModel):
     keep_api_key: bool = False
     model: str = ''
     fallback_local: bool = True
+    context_length: int | None = None
+    batch_size: int | None = None
 
 
 class PipelineApisBody(BaseModel):
     stt: PipelineApiItem | None = None
     translate: PipelineApiItem | None = None
+
+
+class DetectContextBody(BaseModel):
+    base_url: str
+    api_key: str = ''
+    model: str = ''
 
 
 @app.get('/api/settings/pipeline-apis')
@@ -134,7 +142,7 @@ def get_pipeline_api_settings():
     for stage, cfg in data.items():
         key = cfg.get('api_key', '')
         masked = (key[:4] + '••••' + key[-4:]) if len(key) > 8 else ('••••' if key else '')
-        out[stage] = {
+        item = {
             'enabled': cfg['enabled'],
             'base_url': cfg['base_url'],
             'has_api_key': bool(key),
@@ -142,6 +150,10 @@ def get_pipeline_api_settings():
             'model': cfg['model'],
             'fallback_local': cfg['fallback_local'],
         }
+        if stage == 'translate':
+            item['context_length'] = cfg.get('context_length', 262144)
+            item['batch_size'] = cfg.get('batch_size', 0)
+        out[stage] = item
     return out
 
 
@@ -154,6 +166,20 @@ def update_pipeline_api_settings(body: PipelineApisBody):
         payload['translate'] = body.translate.model_dump()
     save_pipeline_apis(payload)
     return get_pipeline_api_settings()
+
+
+@app.post('/api/settings/pipeline-apis/detect-context')
+def detect_translate_api_context(body: DetectContextBody):
+    from app.translate import detect_openai_context_length, recommended_batch_size
+    api_key = body.api_key.strip()
+    if not api_key:
+        api_key = get_pipeline_apis()['translate'].get('api_key', '')
+    ctx_len, detected = detect_openai_context_length(body.base_url.strip(), api_key, body.model.strip())
+    return {
+        'context_length': ctx_len,
+        'detected': detected,
+        'recommended_batch_size': recommended_batch_size(ctx_len),
+    }
 
 
 def project(pid):

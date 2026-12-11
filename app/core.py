@@ -385,6 +385,8 @@ PIPELINE_API_DEFAULTS = {
         'api_key': '',
         'model': 'gpt-4o-mini',
         'fallback_local': True,
+        'context_length': 262144,
+        'batch_size': 0,
     },
 }
 
@@ -402,13 +404,17 @@ def get_pipeline_apis() -> dict:
         env_enabled = os.getenv(f'{prefix}_API_ENABLED', '').strip().lower() in ('1', 'true', 'yes', 'on')
         env_fallback = os.getenv(f'{prefix}_API_FALLBACK_LOCAL', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
         raw = saved.get(stage) if isinstance(saved, dict) and isinstance(saved.get(stage), dict) else {}
-        result[stage] = {
+        item = {
             'enabled': bool(raw.get('enabled', env_enabled)),
             'base_url': str(raw.get('base_url', env_base) or '').strip(),
             'api_key': str(raw.get('api_key', env_key) or '').strip(),
             'model': str(raw.get('model', env_model or defaults['model']) or defaults['model']).strip(),
             'fallback_local': bool(raw.get('fallback_local', env_fallback)),
         }
+        if stage == 'translate':
+            item['context_length'] = max(4096, int(raw.get('context_length', defaults['context_length']) or defaults['context_length']))
+            item['batch_size'] = max(0, int(raw.get('batch_size', defaults['batch_size']) or 0))
+        result[stage] = item
     return result
 
 
@@ -427,12 +433,16 @@ def save_pipeline_apis(payload: dict) -> dict:
             final_key = cur['api_key']
         else:
             final_key = str(api_key).strip()
-        updated[stage] = {
+        entry = {
             'enabled': bool(incoming.get('enabled', cur['enabled'])),
             'base_url': str(incoming.get('base_url', cur['base_url']) or '').strip(),
             'api_key': final_key,
             'model': str(incoming.get('model', cur['model']) or defaults['model']).strip(),
             'fallback_local': bool(incoming.get('fallback_local', cur['fallback_local'])),
         }
+        if stage == 'translate':
+            entry['context_length'] = max(4096, int(incoming.get('context_length', cur.get('context_length', 262144)) or 262144))
+            entry['batch_size'] = max(0, int(incoming.get('batch_size', cur.get('batch_size', 0)) or 0))
+        updated[stage] = entry
     write_json(DATA / 'pipeline_api.json', updated)
     return updated

@@ -142,14 +142,79 @@ def engine():
             process.wait()
 
 
+DEFAULT_API_CONTEXT_LENGTH = 262144  # 256k minimum default for OpenAI-compatible APIs
+
+
+def recommended_batch_size(context_length: int) -> int:
+    if context_length >= 262144:
+        return 80
+    if context_length >= 65536:
+        return 50
+    if context_length >= 16384:
+        return 25
+    return 8
+
+
+def detect_openai_context_length(base_url: str, api_key: str, model: str,
+                                 default_ctx: int = DEFAULT_API_CONTEXT_LENGTH) -> tuple[int, bool]:
+    """Query GET /models to guess model context length; fall back to at least 256k if unavailable."""
+    base = (base_url or '').rstrip('/')
+    if not base:
+        return default_ctx, False
+    if base.endswith('/chat/completions'):
+        base = base[:-len('/chat/completions')]
+    url = f'{base}/models'
+    headers = {'Authorization': f'Bearer {api_key}'} if api_key else {}
+    try:
+        resp = httpx.get(url, headers=headers, timeout=10)
+        resp.raise_for_status()
+        payload = resp.json()
+        items = payload.get('data') if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            return default_ctx, False
+        target = None
+        for item in items:
+            if isinstance(item, dict) and item.get('id') == model:
+                target = item
+                break
+        if target is None and model:
+            for item in items:
+                if isinstance(item, dict) and str(item.get('id', '')).endswith(f'/{model}'):
+                    target = item
+                    break
+        if not isinstance(target, dict):
+            return default_ctx, False
+        candidates = [
+            target.get('context_length'),
+            target.get('max_model_len'),
+            target.get('context_window'),
+            target.get('input_token_limit'),
+            target.get('max_context_length'),
+            target.get('n_ctx_train'),
+        ]
+        top_provider = target.get('top_provider')
+        if isinstance(top_provider, dict):
+            candidates.append(top_provider.get('context_length'))
+        for val in candidates:
+            if isinstance(val, (int, float)) and int(val) > 0:
+                return max(int(val), 4096), True
+    except Exception:
+        pass
+    return default_ctx, False
+
+
 class OpenAIChatAdapter:
     """Thin adapter exposing llama-server's /v1/chat/completions interface over any OpenAI-format API."""
 
     is_external_api = True
 
-    def __init__(self, base_url: str, api_key: str, model: str, timeout: int = 120):
+    def __init__(self, base_url: str, api_key: str, model: str, timeout: int = 180,
+                 context_length: int = DEFAULT_API_CONTEXT_LENGTH, batch_size: int = 0):
         self.base_url = base_url.rstrip('/')
         self.model = model or 'gpt-4o-mini'
+        self.context_length = max(4096, int(context_length or DEFAULT_API_CONTEXT_LENGTH))
+        self.batch_size = int(batch_size) if int(batch_size or 0) > 0 else recommended_batch_size(self.context_length)
+        self.max_tokens = min(16384, max(4096, self.batch_size * 120))
         headers = {}
         if api_key:
             headers['Authorization'] = f'Bearer {api_key}'
@@ -160,7 +225,7 @@ class OpenAIChatAdapter:
         body = dict(json or {})
         body['model'] = self.model
         body.pop('chat_template_kwargs', None)
-        return self._client.post(url, json=body, timeout=timeout or 120, **kwargs)
+        return self._client.post(url, json=body, timeout=timeout or 180, **kwargs)
 
     def close(self):
         self._client.close()
@@ -206,12 +271,14 @@ def _translate_with_client(pid, client):
         from app.references import apply_references
         apply_references(pid, segments, client)
         is_ext = getattr(client, 'is_external_api', False)
-        # Small batches bound context and allow precise ID validation and retries.
-        for start in range(0, len(segments), 8):
-            batch = segments[start:start + 8]
+        batch_size = max(1, int(getattr(client, 'batch_size', 8)))
+        max_tokens = max(1800, int(getattr(client, 'max_tokens', 1800)))
+        # Batch size scales with model context (8 for local 4k, 50-80+ for large-context OpenAI APIs).
+        for start in range(0, len(segments), batch_size):
+            batch = segments[start:start + batch_size]
             untranslated = [s for s in batch if not s.get('translation')]
             if not untranslated:
-                update(pid, progress=f'Dịch {min(start+8, len(segments))}/{len(segments)}')
+                update(pid, progress=f'Dịch {min(start+batch_size, len(segments))}/{len(segments)}')
                 continue
 
             def call_translate(sub_batch, temp=0.2):
@@ -230,7 +297,7 @@ def _translate_with_client(pid, client):
                                  {'role': 'user', 'content': json.dumps({
                                      'glossary': glossary[:3000], 'context': ctx,
                                      'segments': payload}, ensure_ascii=False)}],
-                    'temperature': temp, 'max_tokens': 1800,
+                    'temperature': temp, 'max_tokens': max_tokens,
                     'chat_template_kwargs': {'enable_thinking': False},
                     'response_format': {'type': 'json_object'}},
                     timeout=_llama_request_timeout())
@@ -288,7 +355,7 @@ def _translate_with_client(pid, client):
                         s['translation'] = ' '.join(words[:max_words])
 
             write_json(p / 'segments.json', segments)
-            update(pid, progress=f'Dịch {min(start+8, len(segments))}/{len(segments)}')
+            update(pid, progress=f'Dịch {min(start+batch_size, len(segments))}/{len(segments)}')
 
 
 def translate(pid, shared_client=None):
@@ -296,8 +363,16 @@ def translate(pid, shared_client=None):
         return _translate_with_client(pid, shared_client)
     api_cfg = get_pipeline_api('translate')
     if api_cfg.get('enabled') and api_cfg.get('base_url'):
+        ctx_len = int(api_cfg.get('context_length') or 0)
+        if ctx_len <= 0:
+            ctx_len, _ = detect_openai_context_length(
+                api_cfg['base_url'], api_cfg.get('api_key', ''), api_cfg.get('model', 'gpt-4o-mini')
+            )
         try:
-            with OpenAIChatAdapter(api_cfg['base_url'], api_cfg.get('api_key', ''), api_cfg.get('model', 'gpt-4o-mini')) as api_client:
+            with OpenAIChatAdapter(
+                api_cfg['base_url'], api_cfg.get('api_key', ''), api_cfg.get('model', 'gpt-4o-mini'),
+                context_length=ctx_len, batch_size=int(api_cfg.get('batch_size') or 0),
+            ) as api_client:
                 return _translate_with_client(pid, api_client)
         except Exception as exc:
             if not api_cfg.get('fallback_local', True):
