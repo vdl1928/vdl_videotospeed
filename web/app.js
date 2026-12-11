@@ -12,7 +12,7 @@ const I18N = {
     addProjectBtn: "➕ Thêm Video Mới",
     projectModalTitleAdd: "➕ Thêm Video Mới & Thiết Lập",
     projectModalTitleEdit: "⚙️ Cài Đặt Dự Án",
-    selectVideoLabel: "Chọn file video:",
+    selectVideoLabel: "Chọn file video (Tùy chọn nếu chỉ dùng file SRT):",
     multiSpeakerLabel: "👥 Nhận diện nhiều người nói (Tự gán giọng Nam / Nữ)",
     multiSpeakerHint: "Tự động phân tích cao độ giọng nói để nhận diện giọng Nam / Nữ trong video phỏng vấn, đối thoại.",
     multiSpeakerTitle: "Tự động nhận diện nhiều người nói và gán giọng Nam/Nữ",
@@ -43,7 +43,7 @@ const I18N = {
     closeBtn: "Đóng",
     refreshTitle: "Làm mới",
     uploadTitle: "Thêm video",
-    uploadDesc: "Hỗ trợ video tiếng Hàn, Anh, Nhật hoặc Trung. Hệ thống sử dụng track audio đầu tiên.",
+    uploadDesc: "Hỗ trợ video tiếng Hàn, Anh, Nhật hoặc Trung. Hoặc bỏ trống nếu chỉ muốn tạo file âm thanh từ phụ đề .srt.",
     sourceLangLabel: "Ngôn ngữ video nguồn:",
     langKo: "🇰🇷 Tiếng Hàn (Korean)",
     langEn: "🇺🇸 Tiếng Anh (English)",
@@ -214,7 +214,9 @@ const I18N = {
     toastPauseOff: "Đã tắt: Sẽ tự động chạy từ đầu tới cuối",
     toastAutoFitOn: "Đã bật: Tự động nén âm thanh vừa thời gian",
     toastAutoFitOff: "Đã tắt: Chế độ kiểm tra nghiêm ngặt",
-    toastSelectVideoFirst: "Chọn một video trước.",
+    toastSelectVideoFirst: "Chọn một file video hoặc ít nhất một file phụ đề (.srt).",
+    toastReferenceRequiresVideo: "Chế độ Tham chiếu cần có file video. Hãy chuyển sang chế độ Dùng trực tiếp khi chỉ dùng file SRT.",
+    badgeSrtOnly: "📝 Dự án chỉ từ phụ đề SRT · Xuất file âm thanh thuyết minh",
     toastUploadSuccess: "Đã thêm video vào hàng đợi thành công!",
     toastUploadErr: "Upload lỗi: ",
     toastUploadNetErr: "Không thể upload. Kiểm tra kết nối.",
@@ -314,7 +316,7 @@ const I18N = {
     addProjectBtn: "➕ Add New Video",
     projectModalTitleAdd: "➕ Add New Video & Configure",
     projectModalTitleEdit: "⚙️ Project Settings",
-    selectVideoLabel: "Select video file:",
+    selectVideoLabel: "Select video file (Optional if using SRT only):",
     multiSpeakerLabel: "👥 Multi-speaker detection (Auto-assign Male / Female voices)",
     multiSpeakerHint: "Automatically analyzes pitch to classify Male / Female speakers in interviews or dialogues.",
     multiSpeakerTitle: "Auto-detect multi-speaker and assign Male/Female voices",
@@ -345,7 +347,7 @@ const I18N = {
     closeBtn: "Close",
     refreshTitle: "Refresh",
     uploadTitle: "Add Video",
-    uploadDesc: "Supports Korean, English, Japanese, or Chinese videos. Uses first audio track.",
+    uploadDesc: "Supports Korean, English, Japanese, or Chinese videos. Or leave empty to generate audio from .srt subtitles only.",
     sourceLangLabel: "Source Video Language:",
     langKo: "🇰🇷 Korean",
     langEn: "🇺🇸 English",
@@ -516,7 +518,9 @@ const I18N = {
     toastPauseOff: "Disabled: Will run automatically from start to finish",
     toastAutoFitOn: "Enabled: Automatically fit audio duration",
     toastAutoFitOff: "Disabled: Strict timing checks",
-    toastSelectVideoFirst: "Please select a video file first.",
+    toastSelectVideoFirst: "Please select a video file or at least one subtitle (.srt) file.",
+    toastReferenceRequiresVideo: "Reference mode requires a video file. Switch to Direct mode when uploading SRT only.",
+    badgeSrtOnly: "📝 SRT-only project · Audio narration export",
     toastUploadSuccess: "Added video to queue successfully!",
     toastUploadErr: "Upload error: ",
     toastUploadNetErr: "Cannot upload. Check network connection.",
@@ -1354,16 +1358,19 @@ function updateLiveTiming(){
 }
 
 function renderPipeline(p){
+  const hasSource = p.has_source !== false;
   const steps=[
     {key:'extract',name:t('stepExtract')},
     {key:'stt',name:t('stepSTT')},
     {key:'translate',name:t('stepTranslate')},
     {key:'tts',name:t('stepTTS')},
-    {key:'export',name:t('stepExport')},
-    {key:'mix',name:t('stepMix')}
+    {key:'export',name:t('stepExport')}
   ];
-  if(p.mux_video !== 0){
-    steps.push({key:'mux',name:t('stepMux')});
+  if(hasSource){
+    steps.push({key:'mix',name:t('stepMix')});
+    if(p.mux_video !== 0){
+      steps.push({key:'mux',name:t('stepMux')});
+    }
   }
   const keys=steps.map(s=>s.key);
   const currentIdx=keys.indexOf(p.step);
@@ -1529,9 +1536,10 @@ function renderDownloadSection(p){
   header.append(hLeft);
 
   const curExports = curVer.exports || [];
+  const hasSource = p.has_source !== false;
   const hasDubbed = curExports.includes('dubbed_video.mp4');
   const hActions = el('div', undefined, 'download-header-actions');
-  if(curVer.is_current && (curVer.has_audio || p.state === 'completed')){
+  if(hasSource && curVer.is_current && (curVer.has_audio || p.state === 'completed')){
     const muxActionBtn = el('button', '🎬 ' + (hasDubbed ? t('remuxVideoBtn') : t('muxVideoBtn')), hasDubbed ? 'secondary' : 'btn-mux-action');
     muxActionBtn.style.fontSize = '12px';
     muxActionBtn.style.padding = '6px 14px';
@@ -1644,7 +1652,7 @@ function renderDownloadSection(p){
     'dubbed_video.mp4': { label: t('dlDubbedVideo'), primary: true, desc: t('dlDubbedVideoDesc'), dlName: `${stem}_${curVer.id}_thuyet_minh.mp4` },
     'mixed.mp3': { label: t('dlMixedMp3'), primary: !hasDubbed, desc: t('dlMixedMp3Desc'), dlName: `${stem}_${curVer.id}_mixed.mp3` },
     'mixed.wav': { label: t('dlMixedWav'), primary: false, desc: t('dlMixedWavDesc'), dlName: `${stem}_${curVer.id}_mixed.wav` },
-    'narration.mp3': { label: t('dlNarrMp3'), primary: false, desc: t('dlNarrMp3Desc'), dlName: `${stem}_${curVer.id}_thuyet_minh.mp3` },
+    'narration.mp3': { label: t('dlNarrMp3'), primary: !hasDubbed && !curExports.includes('mixed.mp3'), desc: t('dlNarrMp3Desc'), dlName: `${stem}_${curVer.id}_thuyet_minh.mp3` },
     'narration.wav': { label: t('dlNarrWav'), primary: false, desc: t('dlNarrWavDesc'), dlName: `${stem}_${curVer.id}_thuyet_minh.wav` },
     'vi.srt': { label: t('dlViSrt'), primary: false, desc: t('dlViSrtDesc'), dlName: `${stem}_${curVer.id}_vi.srt` },
     [`${srcLang}.srt`]: { label: t('dlSrcSrt', srcLabel), primary: false, desc: t('dlSrcSrtDesc'), dlName: `${stem}_${curVer.id}_${srcLang}.srt` },
@@ -1820,17 +1828,24 @@ function render(){
   const metaP = el('p', t('segmentsCountMeta', p.progress||getStatusLabel(p.state), p.segments.length, time(p.duration)));
   metaP.id = 'segmentsMeta';
   w.append(metaP);
+  const hasSource = p.has_source !== false;
   const hasDubbedVideo = p.exports && p.exports.includes('dubbed_video.mp4');
   if(hasDubbedVideo){
     const videoPill = el('div', undefined, 'video-badge-dubbed');
     videoPill.innerHTML = t('badgeDubbedVideo');
     w.append(videoPill);
+  } else if(!hasSource){
+    const srtPill = el('div', undefined, 'video-badge-dubbed');
+    srtPill.textContent = t('badgeSrtOnly');
+    w.append(srtPill);
   }
-  const video=el('video');
-  video.controls=true;
-  video.preload='metadata';
-  video.src = hasDubbedVideo ? `/api/projects/${p.id}/files/dubbed_video.mp4` : `/api/projects/${p.id}/files/source`;
-  w.append(video);
+  if(hasSource || hasDubbedVideo){
+    const video=el('video');
+    video.controls=true;
+    video.preload='metadata';
+    video.src = hasDubbedVideo ? `/api/projects/${p.id}/files/dubbed_video.mp4` : `/api/projects/${p.id}/files/source`;
+    w.append(video);
+  }
   if(p.error)w.append(el('pre',p.error,'error'));
 
   const actBar=el('div',undefined,'toolbar');
@@ -1875,7 +1890,7 @@ function render(){
     w.append(actBar);
   }
 
-  w.append(renderMixQuickBar(p));
+  if(hasSource) w.append(renderMixQuickBar(p));
   if(p.segments.length){
     w.append(el('p',t('segmentHint'),'hint'));
 
@@ -2582,14 +2597,23 @@ async function handleModalSubmit() {
 
   if (projectModalMode === 'create') {
     const file = $('#modalFileInput').files[0];
-    if (!file) {
+    const subSrcFile = $('#modalSubSrcInput') ? $('#modalSubSrcInput').files[0] : null;
+    const subViFile = $('#modalSubViInput') ? $('#modalSubViInput').files[0] : null;
+    if (!file && !subSrcFile && !subViFile) {
       toast(t('toastSelectVideoFirst'));
       return;
     }
+    const subMode = $('#modalSubtitleMode').value || 'direct';
+    if (!file && subMode === 'reference') {
+      toast(t('toastReferenceRequiresVideo'));
+      return;
+    }
     const form = new FormData();
-    form.append('file', file);
+    if (file) {
+      form.append('file', file);
+    }
     form.append('source_language', $('#modalSourceLang').value || 'ko');
-    form.append('subtitle_mode', $('#modalSubtitleMode').value || 'direct');
+    form.append('subtitle_mode', subMode);
     form.append('multi_speaker', isMulti ? '1' : '0');
     form.append('voice_male', voiceMale);
     form.append('voice_female', voiceFemale);
@@ -2599,18 +2623,16 @@ async function handleModalSubmit() {
     form.append('auto_fit', autoFit ? '1' : '0');
     form.append('auto_trim_overflow', String(autoTrimOverflow));
     form.append('trim_threshold_pct', String(trimThresholdPct));
-    form.append('mux_video', String(muxVideo));
+    form.append('mux_video', file ? String(muxVideo) : '0');
     form.append('pause_before_mux', String(pauseBeforeMux));
     form.append('mix_ducking', String(mixDucking));
     form.append('mix_background_gain', String(mixBg));
     form.append('mix_narration_gain', String(mixNarr));
     form.append('mix_ducking_attenuation', String(mixAtten));
 
-    const subSrcFile = $('#modalSubSrcInput') ? $('#modalSubSrcInput').files[0] : null;
     if (subSrcFile) {
       form.append('subtitle_src', subSrcFile);
     }
-    const subViFile = $('#modalSubViInput') ? $('#modalSubViInput').files[0] : null;
     if (subViFile) {
       form.append('subtitle_vi', subViFile);
     }
@@ -2628,8 +2650,9 @@ async function handleModalSubmit() {
     if ($('#modalClearSubViBtn')) $('#modalClearSubViBtn').hidden = true;
     submitBtn.disabled = false;
 
-    toast(t('toastUploadQueued', file.name));
-    startBackgroundUpload(file.name, file.size, form);
+    const primaryFile = file || subViFile || subSrcFile;
+    toast(t('toastUploadQueued', primaryFile.name));
+    startBackgroundUpload(primaryFile.name, primaryFile.size, form);
   } else {
     // Edit mode: PATCH
     if (!editingProjectId) return;

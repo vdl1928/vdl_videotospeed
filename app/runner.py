@@ -176,6 +176,12 @@ def main():
                         with db() as c:
                             c.execute('UPDATE voices SET preview_path=? WHERE id=?', (str(dest), row['voice']))
                 update(pid, state='completed', completed_at=time.time(), progress='Đã tạo xong câu nghe thử')
+            elif step == 'export' and not (folder(pid) / 'source').exists():
+                update(pid, state='completed', completed_at=time.time(), progress='Hoàn tất')
+                try:
+                    get_project_versions(pid, row)
+                except Exception:
+                    pass
             elif step == 'mix':
                 with db() as c:
                     r = c.execute('SELECT mux_video, pause_before_mux FROM projects WHERE id=?', (pid,)).fetchone()

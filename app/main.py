@@ -162,7 +162,7 @@ def projects():
 
 
 @app.post('/api/projects')
-def upload(file: UploadFile, voice: str = Form(None), pause_review: int = Form(1),
+def upload(file: UploadFile = File(None), voice: str = Form(None), pause_review: int = Form(1),
            auto_fit: int = Form(1), source_language: str = Form('ko'),
            fit_duration: int = Form(1), multi_speaker: int = Form(0),
            voice_male: str = Form(None), voice_female: str = Form(None),
@@ -196,15 +196,17 @@ def upload(file: UploadFile, voice: str = Form(None), pause_review: int = Form(1
     narr_gain = max(0.0, min(3.0, float(mix_narration_gain)))
     duck_flag = 1 if int(mix_ducking) else 0
     duck_atten = max(2.0, min(30.0, float(mix_ducking_attenuation)))
+    has_video_file = bool(file and getattr(file, 'filename', None))
     try:
-        with (p / 'source').open('wb') as out:
-            while chunk := file.file.read(1024 * 1024):
-                size += len(chunk)
-                if size > limit:
-                    raise HTTPException(413, 'File exceeds upload limit')
-                out.write(chunk)
-        if not size:
-            raise HTTPException(400, 'Empty file')
+        if has_video_file:
+            with (p / 'source').open('wb') as out:
+                while chunk := file.file.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > limit:
+                        raise HTTPException(413, 'File exceeds upload limit')
+                    out.write(chunk)
+            if not size:
+                raise HTTPException(400, 'Empty file')
 
         # Process optional subtitle uploads
         raw_vi = None
@@ -232,6 +234,13 @@ def upload(file: UploadFile, voice: str = Form(None), pause_review: int = Form(1
                 raw_src = None
             finally:
                 subtitle_src.file.close()
+
+        if not has_video_file:
+            if not raw_vi and not raw_src:
+                raise HTTPException(400, 'Cần tải lên file video hoặc ít nhất một file phụ đề (.srt)')
+            if subtitle_mode == 'reference':
+                raise HTTPException(400, 'Chế độ Tham chiếu yêu cầu file video. Khi chỉ tải lên file SRT, hãy dùng chế độ Dùng trực tiếp.')
+            mux_video_flag = 0
 
         parsed_vi = parse_srt(raw_vi) if raw_vi else []
         parsed_src = parse_srt(raw_src) if raw_src else []
@@ -275,19 +284,29 @@ def upload(file: UploadFile, voice: str = Form(None), pause_review: int = Form(1
 
         if uploaded_segments:
             write_json(p / 'segments.json', uploaded_segments)
+            if not has_video_file:
+                write_json(p / 'initial-segments.json', uploaded_segments)
             if parsed_vi:
                 (p / 'vi.srt').write_text(subtitles(uploaded_segments, 'translation'), encoding='utf-8')
             if parsed_src or (parsed_vi and any(s.get('source') for s in uploaded_segments)):
                 (p / f'{src_lang}.srt').write_text(subtitles(uploaded_segments, 'source'), encoding='utf-8')
 
+        if has_video_file:
+            project_name = Path(file.filename or 'Video').name
+            initial_duration = 0.0
+        else:
+            fallback_sub = subtitle_vi if (raw_vi and subtitle_vi and getattr(subtitle_vi, 'filename', None)) else subtitle_src
+            project_name = Path(getattr(fallback_sub, 'filename', None) or 'Subtitle').name
+            initial_duration = max((s['end'] for s in uploaded_segments), default=0.0)
+
         with db() as c:
             now_ts = time.time()
-            c.execute('''INSERT INTO projects(id,name,state,step,created,voice,pause_review,auto_fit,
+            c.execute('''INSERT INTO projects(id,name,state,step,duration,created,voice,pause_review,auto_fit,
                         source_language,fit_duration,multi_speaker,voice_male,voice_female,
                         mix_background_gain,mix_narration_gain,mix_ducking,mix_ducking_attenuation,started_at,
                         mux_video,pause_before_mux,auto_trim_overflow,trim_threshold_pct,sort_order,subtitle_mode)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                      (pid, Path(file.filename or 'Video').name, 'queued', 'extract', now_ts,
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                      (pid, project_name, 'queued', 'extract', initial_duration, now_ts,
                        selected_voice, pause_flag, auto_fit_flag, src_lang, fit_flag,
                        multi_flag, v_male, v_female, bg_gain, narr_gain, duck_flag, duck_atten, now_ts,
                        mux_video_flag, pause_mux_flag, trim_overflow_flag, trim_pct_val, now_ts, subtitle_mode))
@@ -295,7 +314,8 @@ def upload(file: UploadFile, voice: str = Form(None), pause_review: int = Form(1
         shutil.rmtree(p)
         raise
     finally:
-        file.file.close()
+        if file:
+            file.file.close()
     return {'id': pid}
 
 
@@ -326,6 +346,7 @@ def detail(pid: str):
     result['trim_threshold_pct'] = result.get('trim_threshold_pct', 120)
     result['voice_male'] = result.get('voice_male', 'Hải Đăng')
     result['voice_female'] = result.get('voice_female', 'Mai Anh')
+    result['has_source'] = (folder(pid) / 'source').exists()
     result['segments'] = read_json(folder(pid) / 'segments.json', [])
     result['warnings'] = read_json(folder(pid) / 'timing-warnings.json', [])
     result['exports'] = [n for n in ('dubbed_video.mp4', 'mixed.mp3', 'mixed.wav', 'narration.wav', 'narration.mp3', f'{src_lang}.srt', 'vi.srt')
@@ -450,7 +471,7 @@ def update_settings(pid: str, body: ProjectSettings):
     if body.mix_ducking_attenuation is not None:
         values['mix_ducking_attenuation'] = max(2.0, min(30.0, float(body.mix_ducking_attenuation)))
     if body.mux_video is not None:
-        values['mux_video'] = 1 if body.mux_video else 0
+        values['mux_video'] = (1 if body.mux_video else 0) if (folder(pid) / 'source').exists() else 0
     if body.pause_before_mux is not None:
         values['pause_before_mux'] = 1 if body.pause_before_mux else 0
     if body.auto_trim_overflow is not None:
@@ -544,7 +565,7 @@ def action(pid: str, action: str):
                     break
         p_dir = folder(pid)
         for item in p_dir.iterdir():
-            if item.name in ('source', 'subtitle-references.json', 'uploaded-source.srt', 'uploaded-vi.srt'):
+            if item.name in ('source', 'subtitle-references.json', 'uploaded-source.srt', 'uploaded-vi.srt', 'initial-segments.json'):
                 continue
             if item.is_dir():
                 shutil.rmtree(item, ignore_errors=True)
@@ -553,9 +574,13 @@ def action(pid: str, action: str):
                     item.unlink()
                 except Exception:
                     pass
+        if not (p_dir / 'source').exists() and (p_dir / 'initial-segments.json').exists():
+            shutil.copyfile(p_dir / 'initial-segments.json', p_dir / 'segments.json')
         update(pid, state='ready', step='extract', cancel=0, error=None, started_at=None, completed_at=None, progress='Đã đưa về ban đầu (Chờ cấu hình & bắt đầu)')
         return {'ok': True}
     if action == 'remix':
+        if not (folder(pid) / 'source').exists():
+            raise HTTPException(409, 'Dự án chỉ có phụ đề không có âm thanh nền để phối âm')
         if not (folder(pid) / 'narration.wav').exists():
             raise HTTPException(409, 'Cần tạo audio thuyết minh trước khi phối âm')
         (folder(pid) / 'dubbed_video.mp4').unlink(missing_ok=True)
@@ -566,6 +591,8 @@ def action(pid: str, action: str):
         update(pid, state='queued', step='mix', cancel=0, error=None, completed_at=None, progress='Đang chờ phối âm', sort_order=new_order)
         return {'ok': True}
     if action == 'mux':
+        if not (folder(pid) / 'source').exists():
+            raise HTTPException(409, 'Dự án chỉ có phụ đề không có file video gốc để ghép')
         has_audio = any((folder(pid) / f).exists() for f in ('mixed.wav', 'mixed.mp3', 'narration.wav', 'narration.mp3'))
         if not has_audio:
             raise HTTPException(409, 'Cần có audio thuyết minh/phối âm trước khi ghép vào video')

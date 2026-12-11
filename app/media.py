@@ -7,19 +7,21 @@ from app.core import create_silent_wav, duration, folder, has_audio_stream, read
 def extract(pid):
     p = folder(pid)
     source_path = p / 'source'
+    has_source = source_path.exists()
 
     total = 0.0
-    try:
-        total = duration(source_path)
-    except Exception:
-        total = 0.0
+    if has_source:
+        try:
+            total = duration(source_path)
+        except Exception:
+            total = 0.0
 
     if not total or total <= 0:
         segs = read_json(p / 'segments.json', [])
         if segs:
             total = max((s.get('end', 0.0) for s in segs), default=0.0)
 
-    has_audio = has_audio_stream(source_path)
+    has_audio = has_audio_stream(source_path) if has_source else False
 
     if has_audio:
         tmp = p / 'stt.tmp.wav'
@@ -34,17 +36,18 @@ def extract(pid):
         if not total or total <= 0:
             total = wav_duration(p / 'stt.wav')
     else:
-        # Video has NO audio stream (video-only / silent video)
+        # Video has NO audio stream (video-only / silent video) or SRT-only project (no video file)
         dur = max(1.0, total if total and total > 0 else 5.0)
-        create_silent_wav(p / 'stt.wav', dur, channels=1, sample_rate=16000)
-        create_silent_wav(p / 'background.wav', dur, channels=2, sample_rate=48000)
         if not read_json(p / 'segments.json', []):
             update(pid, duration=dur)
             raise RuntimeError('Video không có track âm thanh nên không thể nhận dạng lời thoại. '
                                'Hãy tạo lại dự án và tải lên file phụ đề .srt ở chế độ Dùng trực tiếp. '
                                'Chế độ Tham chiếu cần audio có lời nói để lấy timeline video.')
+        if has_source:
+            create_silent_wav(p / 'stt.wav', dur, channels=1, sample_rate=16000)
+            create_silent_wav(p / 'background.wav', dur, channels=2, sample_rate=48000)
 
-    update(pid, duration=total if total and total > 0 else wav_duration(p / 'stt.wav'))
+    update(pid, duration=total if total and total > 0 else (wav_duration(p / 'stt.wav') if (p / 'stt.wav').exists() else 1.0))
 
 
 def build_atempo_filter(speed: float) -> str:

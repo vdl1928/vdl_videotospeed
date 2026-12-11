@@ -773,6 +773,78 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(segs[0]['translation'], '')
         self.assertTrue((p_dir / 'en.srt').exists())
 
+    def test_srt_only_vietnamese_upload_and_pipeline(self):
+        from app.media import extract
+        from app.runner import after_extract
+
+        srt_content = (
+            "1\n00:00:00,500 --> 00:00:03,000\nXin chào các bạn.\n\n"
+            "2\n00:00:03,500 --> 00:00:06,200\nĐây là bản thuyết minh từ SRT.\n"
+        ).encode('utf-8')
+        r = self.client.post('/api/projects', files={
+            'subtitle_vi': ('only_vi.srt', srt_content, 'text/plain')
+        }, data={'pause_review': '1', 'mux_video': '1'})
+        self.assertEqual(r.status_code, 200)
+        pid = r.json()['id']
+
+        proj = self.client.get(f'/api/projects/{pid}').json()
+        self.assertEqual(proj['name'], 'only_vi.srt')
+        self.assertFalse(proj['has_source'])
+        self.assertEqual(proj['mux_video'], 0)
+        self.assertAlmostEqual(proj['duration'], 6.2, places=1)
+        self.assertEqual(len(proj['segments']), 2)
+        self.assertFalse((core.folder(pid) / 'source').exists())
+
+        # Extract succeeds without video file and routes to review/tts
+        extract(pid)
+        nxt = after_extract(pid, proj)
+        self.assertEqual(nxt['state'], 'review')
+        self.assertEqual(nxt['step'], 'tts')
+
+        # Mux and remix are rejected for SRT-only projects
+        self.assertEqual(self.client.post(f'/api/projects/{pid}/mux').status_code, 409)
+        self.assertEqual(self.client.post(f'/api/projects/{pid}/remix').status_code, 409)
+
+        # Reset preserves initial SRT segments
+        self.assertEqual(self.client.post(f'/api/projects/{pid}/reset').status_code, 200)
+        segs_after_reset = core.read_json(core.folder(pid) / 'segments.json', [])
+        self.assertEqual(len(segs_after_reset), 2)
+        self.assertIn('Xin chào', segs_after_reset[0]['translation'])
+
+    def test_srt_only_source_upload_routes_to_translate(self):
+        from app.media import extract
+        from app.runner import after_extract
+
+        srt_content = b"1\n00:00:01,000 --> 00:00:04,000\nHello from SRT only.\n"
+        r = self.client.post('/api/projects', files={
+            'subtitle_src': ('only_en.srt', srt_content, 'text/plain')
+        }, data={'source_language': 'en'})
+        self.assertEqual(r.status_code, 200)
+        pid = r.json()['id']
+
+        proj = self.client.get(f'/api/projects/{pid}').json()
+        self.assertEqual(proj['name'], 'only_en.srt')
+        self.assertFalse(proj['has_source'])
+        self.assertEqual(proj['segments'][0]['source'], 'Hello from SRT only.')
+        self.assertEqual(proj['segments'][0]['translation'], '')
+
+        extract(pid)
+        nxt = after_extract(pid, proj)
+        self.assertEqual(nxt['state'], 'queued')
+        self.assertEqual(nxt['step'], 'translate')
+
+    def test_srt_only_validation_errors(self):
+        # Neither video nor SRT
+        r_empty = self.client.post('/api/projects', data={'source_language': 'ko'})
+        self.assertEqual(r_empty.status_code, 400)
+
+        # SRT only with reference mode
+        srt_content = b"1\n00:00:01,000 --> 00:00:03,000\nHello\n"
+        r_ref = self.client.post('/api/projects', files={
+            'subtitle_src': ('ref_only.srt', srt_content, 'text/plain')
+        }, data={'subtitle_mode': 'reference'})
+        self.assertEqual(r_ref.status_code, 400)
+
     def test_projects_ordering_and_reorder(self):
         # Create 3 projects
         r1 = self.client.post('/api/projects', files={'file': ('p1.mp4', b'v1', 'video/mp4')})
